@@ -56,8 +56,9 @@ use      obs_def_mod, only : get_obs_def_error_variance, get_obs_def_location, &
                              set_obs_def_location, set_obs_def_time
 use     obs_kind_mod, only : ACARS_DEWPOINT, ACARS_RELATIVE_HUMIDITY, ACARS_SPECIFIC_HUMIDITY, &
                              ACARS_TEMPERATURE, ACARS_U_WIND_COMPONENT, ACARS_V_WIND_COMPONENT, &
-                             AIRCRAFT_SPECIFIC_HUMIDITY, AIRCRAFT_TEMPERATURE, AIRCRAFT_U_WIND_COMPONENT, &
-                             AIRCRAFT_V_WIND_COMPONENT, GPS_PRECIPITABLE_WATER, GPSRO_REFRACTIVITY, &
+                             AIRCRAFT_SPECIFIC_HUMIDITY, AIRCRAFT_TEMPERATURE, AIRCRAFT_DEWPOINT, &
+                             AIRCRAFT_U_WIND_COMPONENT, AIRCRAFT_V_WIND_COMPONENT, &
+                             GPS_PRECIPITABLE_WATER, GPSRO_REFRACTIVITY, &
                              QTY_SURFACE_ELEVATION, LAND_SFC_ALTIMETER, LAND_SFC_DEWPOINT, &
                              LAND_SFC_RELATIVE_HUMIDITY, LAND_SFC_SPECIFIC_HUMIDITY, LAND_SFC_TEMPERATURE, &
                              LAND_SFC_U_WIND_COMPONENT, LAND_SFC_V_WIND_COMPONENT, MARINE_SFC_ALTIMETER, &
@@ -335,9 +336,9 @@ print *, 'ready to superob'
 !  super-ob ACARS data
 if ( superob_aircraft )  then
 call superob_aircraft_data(seq_acars, nCells, anal_time, &
-                           aircraft_pres_int, superob_qc_threshold, obs_pressure_top, 'ACAR')
+                           aircraft_pres_int, superob_qc_threshold, obs_pressure_top, 'ACARS')
 call superob_aircraft_data(seq_air, nCells, anal_time, &
-                           aircraft_pres_int, superob_qc_threshold, obs_pressure_top, 'AIRS')
+                           aircraft_pres_int, superob_qc_threshold, obs_pressure_top, 'AIRCR')
 endif
 
 !  super-ob satellite wind data
@@ -1211,7 +1212,7 @@ InputObsLoop:  do while ( .not. last_obs ) ! loop over all observations in a seq
       endif
 
     case ( AIRCRAFT_U_WIND_COMPONENT, AIRCRAFT_V_WIND_COMPONENT, &
-           AIRCRAFT_TEMPERATURE, AIRCRAFT_SPECIFIC_HUMIDITY )
+           AIRCRAFT_TEMPERATURE, AIRCRAFT_SPECIFIC_HUMIDITY, AIRCRAFT_DEWPOINT)
 
       if ( aircraft_obs_check() ) then
 
@@ -1409,7 +1410,7 @@ type(time_type),         intent(in)    :: atime
 integer,                 intent(in)    :: ncell
 integer,                 intent(in)    :: iqc_thres   ! Superob obs w/ qc < iqc_thres only.
 real(r8),                intent(in)    :: vdist, ptop
-character(len=4),        intent(in)    :: obskind
+character(len=5),        intent(in)    :: obskind
 
 character(len=512)  :: string
 integer             :: icell
@@ -1451,9 +1452,9 @@ character(len=*), parameter :: routine  = "superob_aircraft_data"
 write(6,*)
 
 if_aircraft = .false.
-if ( obskind(1:4) == 'AIRCR' )  if_aircraft = .true.
+if ( obskind == 'AIRCR' )  if_aircraft = .true.
 if ( if_aircraft ) then
-     print *, obskind, AIRCRAFT_U_WIND_COMPONENT, AIRCRAFT_V_WIND_COMPONENT, AIRCRAFT_TEMPERATURE
+     print *, obskind, AIRCRAFT_U_WIND_COMPONENT, AIRCRAFT_V_WIND_COMPONENT, AIRCRAFT_TEMPERATURE, AIRCRAFT_DEWPOINT
 endif
 
 write(6,*) 'Super-Obing ', obskind, ' data over ',ncell,' cells.'
@@ -1568,7 +1569,7 @@ do while ( .not. last_obs )
     airobs(locdex)%qvap_err = get_obs_def_error_variance(obs_def)
    endif
 
-  else if ( obs_kind == ACARS_DEWPOINT )  then
+  else if ( obs_kind == AIRCRAFT_DEWPOINT .or. obs_kind == ACARS_DEWPOINT )  then
 
    if(qc_val(1).lt.iqc_thres) then
     airobs(locdex)%dwpt     = obs_val(1)
@@ -1686,7 +1687,7 @@ do k = 1, nloc  !  loop over all observation locations
        qcq(icell,ik)  = max(qcq(icell,ik),airobs(k)%qvap_qc)
    end if
 
-   if ( airobs(k)%dwpt /= missing_r8 ) then   ! not used for now
+   if ( airobs(k)%dwpt /= missing_r8 ) then
       ndwpt(icell,ik) = ndwpt(icell,ik) + 1.0_r8
        latd(icell,ik) = latd(icell,ik)  + airobs(k)%lat
        lond(icell,ik) = lond(icell,ik)  + airobs(k)%lon
@@ -1790,6 +1791,26 @@ do n = 1, ncell  ! loop over all grid cells
       else
       call create_obs_type(latq(n,k), lonq(n,k), preq(n,k), VERTISPRESSURE, qvap(n,k), & 
                            ACARS_SPECIFIC_HUMIDITY, errq(n,k), qcq(n,k), atime, obs)
+      endif
+      call append_obs_to_seq(seq, obs)
+
+    end if
+
+    if ( ndwpt(n,k) > 0.0_r8 ) then  !  write dewpoint superob
+
+      latd(n,k) = latd(n,k) / ndwpt(n,k)
+      lond(n,k) = lond(n,k) / ndwpt(n,k)
+      if ( lond(n,k) >= 360.0_r8 )  lond(n,k) = lond(n,k) - 360.0_r8
+      pred(n,k) = pred(n,k) / ndwpt(n,k)
+      dwpt(n,k) = dwpt(n,k) / ndwpt(n,k)
+     !errd(n,k) = errd(n,k) / ndwpt(n,k)
+
+      if ( if_aircraft ) then
+      call create_obs_type(latd(n,k), lond(n,k), pred(n,k), VERTISPRESSURE, dwpt(n,k), & 
+                           AIRCRAFT_DEWPOINT, errd(n,k), qcd(n,k), atime, obs)
+      else
+      call create_obs_type(latd(n,k), lond(n,k), pred(n,k), VERTISPRESSURE, dwpt(n,k), & 
+                           ACARS_DEWPOINT, errd(n,k), qcd(n,k), atime, obs)
       endif
       call append_obs_to_seq(seq, obs)
 
